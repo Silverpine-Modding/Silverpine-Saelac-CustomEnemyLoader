@@ -14,6 +14,9 @@ internal static class SharedModelSources
     internal static bool RemoveEmbeddedCopy(string source, string libraryCopy, bool stillReferenced)
     {
         if (stillReferenced || !File.Exists(source) || !File.Exists(libraryCopy)) return false;
+        if (Path.GetFullPath(source).Equals(Path.GetFullPath(libraryCopy), StringComparison.OrdinalIgnoreCase) ||
+            !Path.GetFullPath(libraryCopy).StartsWith(Path.GetFullPath(Root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            return false;
         if (SharedArtLibrary.FileHash(source) != SharedArtLibrary.FileHash(libraryCopy)) return false;
         File.Delete(source);
         return true;

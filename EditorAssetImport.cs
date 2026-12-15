@@ -2,7 +2,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using Silverpine.ModdingTools;
 
 namespace SilverpineMods.CustomEnemyLoader;
@@ -18,8 +17,7 @@ internal sealed partial class CustomEnemyEditorUI
             // not only the selected enemy. A shared embedded source must remain
             // available until every referencing definition has been migrated.
             var references = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var files = EnemyPackLoader.FindPackJsonFiles(Plugin.PackDirectory, includeDisabled: true)
-                .Concat(Directory.GetFiles(Plugin.PackDirectory, "*.enemy-draft", SearchOption.AllDirectories));
+            var files = EnemyPackFiles.Find(Plugin.PackDirectory, includeDrafts: true);
             foreach (string path in files)
             {
                 EnemyPackDefinition pack = EnemyPackLoader.DeserializePack(path)

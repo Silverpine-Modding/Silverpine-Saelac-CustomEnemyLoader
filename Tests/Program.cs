@@ -41,8 +41,47 @@ Check(EditorTextLayout.Measurement("unchanged") == "unchanged", "ordinary text i
 Check(EditorTextLayout.InputValue("first\r\n\nlast\n", true) == "first\r\n\nlast\n", "multiline content and blank lines are preserved without measurement placeholders");
 Check(EditorTextLayout.InputValue("asset\r\nname\n", false) == "assetname", "IDs and paths do not acquire stored line breaks");
 
+var fields = new EditorNumberFields();
+float fieldValue = 0.00012345678f;
+Check(float.Parse(fields.Text("weight", fieldValue), System.Globalization.CultureInfo.InvariantCulture) == fieldValue,
+    "small numeric fields round-trip without three-decimal truncation");
+Check(!fields.Edit("weight", "NaN", (float v) => fieldValue = v) && fields.InvalidField == "weight" &&
+    fields.Text("weight", fieldValue) == "NaN" && fieldValue > 0, "invalid edits block saving without corrupting the last value");
+Check(fields.Edit("weight", "1.2e-5", (float v) => fieldValue = v) && fields.InvalidField == null && fieldValue == 1.2e-5f,
+    "corrected exponent notation clears the validation error");
+Check(!fields.Edit("offset.1.x", "120", (float _) => { }) && !fields.Edit("rolls", "2147483648", (int _) => { }),
+    "out-of-range offsets and overflowing integer input are rejected");
+fields.Remove("offset.1.x");
+Check(fields.InvalidField == "rolls", "resetting one control does not mask an unrelated validation error");
+fields.Clear();
+Check(fields.InvalidField == null && fields.Text("weight", 42) == "42", "changing enemies clears stale input");
+
+var candidates = Enumerable.Range(0, 10000).ToList();
+int inspected = 0;
+Check(SpawnSelection.TryDraw(candidates, n => n - 1, v => { inspected++; return v == 9998; }, out int chosen)
+    && chosen == 9998 && inspected == 2 && candidates.Count == 9998,
+    "a sparse spawn checks only drawn turfs, even when the first is blocked");
+var pool = new List<int> { 1, 2, 3, 4 };
+var drawn = new HashSet<int>();
+while (SpawnSelection.TryDraw(pool, _ => 0, n => n != 3, out int pos)) drawn.Add(pos);
+Check(drawn.SetEquals(new[] { 1, 2, 4 }) && pool.Count == 0, "used and blocked turfs are never drawn twice");
+Check(SpawnSelection.InBounds(-1, 1, -150, 149, false) && !SpawnSelection.InBounds(-1, 1, -50, 149, false) &&
+    !SpawnSelection.InBounds(0, 0, -51, 0, false), "negative tile coordinates and half-open edges match native turf bounds");
+Check(SpawnSelection.InBounds(1, 1, -450, 649, true) && !SpawnSelection.InBounds(1, 1, 650, 0, true) &&
+    !SpawnSelection.InBounds(int.MaxValue, 0, -100, 0, false), "dungeon bounds and extreme coordinates do not overflow");
+Check(Enumerable.Range(0, 24).Where(h => SpawnSelection.InWindow(20, 5, h))
+    .SequenceEqual(new[] { 0, 1, 2, 3, 4, 20, 21, 22, 23 }), "overnight window includes start but not end");
+Check(SpawnSelection.CycleDay(20, 5, 3, 23) == SpawnSelection.CycleDay(20, 5, 4, 0) &&
+    SpawnSelection.CycleDay(20, 5, 4, 20) == 4, "midnight does not start a second wave");
+Check(SpawnSelection.InWindow(8, 10, 8) && !SpawnSelection.InWindow(8, 10, 10) &&
+    SpawnSelection.CycleDay(8, 10, 0, 9) == 0, "daytime wave boundaries work on day zero");
+
 var offsets = new VisualOffsets();
 offsets.Set(1, .25f, -.4f);
+var drag = offsets.Copy();
+drag.Set(1, 2f, 1f);
+drag.Set(0, 1f, 1f);
+Check(offsets.left!.x == .25f && offsets.down == null, "cancelling a drag restores exact offsets and absent directions");
 var copy = JsonConvert.DeserializeObject<VisualOffsets>(JsonConvert.SerializeObject(offsets))!;
 Check(copy.Get(1).x == .25f && copy.Get(1).y == -.4f && copy.Get(0).x == 0 && copy.Get(3).y == 0,
     "per-direction offsets survive JSON and do not leak to other directions");
@@ -94,6 +133,10 @@ try
     string importedA = SharedModelSources.Import(a), importedB = SharedModelSources.Import(b);
     Check(importedA != importedB && File.ReadAllBytes(importedA).SequenceEqual(new byte[] { 1, 2, 3 }), "same-name GLBs cannot overwrite each other");
     Check(SharedModelSources.Import(importedA) == importedA, "shared models are reused without repeated hash suffixes");
+    Check(!SharedModelSources.RemoveEmbeddedCopy(importedA, importedA, false) && File.Exists(importedA),
+        "an authoring model can never be its own redundant embedded copy");
+    Check(!SharedModelSources.RemoveEmbeddedCopy(importedA, a, false) && File.Exists(importedA),
+        "a matching copy outside the shared model library cannot authorize deletion");
     string renamed = Path.Combine(root, "renamed.glb"); File.Copy(a, renamed);
     Check(SharedModelSources.Import(renamed) == importedA, "identical models from different packs share one authoring file");
     Check(!SharedModelSources.RemoveEmbeddedCopy(renamed, importedA, true) && File.Exists(renamed),
@@ -116,6 +159,52 @@ try
     Check(File.ReadAllText(Path.Combine(cache, "manifest.json")) == "new manifest" && Directory.GetFiles(cache).Length == 5,
         "successful render replaces all views and the manifest together");
     Reject(() => DirectionalCacheFiles.Write(cache, new[] { png }, "bad"), "incomplete directional output cannot replace a cache");
+    string folder = Path.Combine(root, "editor");
+    string missingFolder = Path.Combine(root, "missing");
+    int skipped = 0;
+    Check(!EnemyPackFiles.Find(missingFolder, onSkipped: _ => skipped++).Any() && skipped == 1,
+        "ordinary discovery reports a vanished folder and continues");
+    bool incompleteScan = false;
+    try { EnemyPackFiles.Find(missingFolder, true).ToArray(); }
+    catch (IOException) { incompleteScan = true; }
+    Check(incompleteScan, "model cleanup fails closed when it cannot verify every reference");
+    Directory.CreateDirectory(folder);
+    string source = Path.Combine(folder, "bosses.json"), other = Path.Combine(folder, "enemies.json");
+    EnemyPackFiles.Write(source, "original", null);
+    EnemyPackFiles.Write(other, "unrelated", null);
+    string draft = EnemyPackFiles.DraftFor(source, "original");
+    EnemyPackFiles.Write(draft, "first", null);
+    EnemyPackFiles.Write(draft, "second", "first");
+    Check(EnemyPackFiles.TargetFor(draft, out string? revision) == source && revision == "original" &&
+        File.ReadAllText(draft) == "second", "recovery records the exact source filename and disk revision");
+    string legacy = EnemyPackFiles.TargetFor(Path.Combine(folder, "enemies.enemy-draft"), out string? legacyRevision);
+    void Conflict(Action action, string message)
+    {
+        try { action(); } catch (IOException) { Check(true, message); return; }
+        Check(false, message);
+    }
+    Conflict(() => EnemyPackFiles.Write(legacy, "from draft", legacyRevision), "legacy draft cannot overwrite existing enemies.json");
+    Check(File.ReadAllText(other) == "unrelated", "an unrelated pack remains byte-for-byte intact");
+    EnemyPackFiles.Write(source, "changed", revision);
+    Conflict(() => EnemyPackFiles.TargetFor(draft, out _), "draft rejects recovery into externally modified pack");
+    Conflict(() => EnemyPackFiles.Write(source, "lost update", revision), "stale editor refuses to overwrite a disk change");
+    Check(!Directory.EnumerateFiles(folder, "*.tmp").Any(), "failed and successful saves clean temporary files");
+    string cache2 = cache + "_second";
+    var changes = new[] { new DirectionalCacheFiles.Change(cache, new[] { png, png, png, png }, "next"),
+        new DirectionalCacheFiles.Change(cache2, new[] { png, png, png, png }, "next2") };
+    Conflict(() => DirectionalCacheFiles.Commit(changes, () => EnemyPackFiles.Write(source, "lost update", revision)),
+        "a JSON write failure aborts a multi-enemy cache commit");
+    Check(!Directory.Exists(cache2) && File.ReadAllText(Path.Combine(cache, "manifest.json")) == "new manifest" &&
+        File.ReadAllText(source) == "changed", "cache rollback restores old views, removes new views and preserves the JSON");
+    DirectionalCacheFiles.Commit(changes, () => EnemyPackFiles.Write(source, "saved", "changed"));
+    Check(File.ReadAllText(Path.Combine(cache2, "manifest.json")) == "next2" &&
+        File.ReadAllText(Path.Combine(cache, "manifest.json")) == "next" && File.ReadAllText(source) == "saved",
+        "saving multiple caches and JSON commits the same revision");
+    Reject(() => DirectionalCacheFiles.Commit(new[] { changes[0], changes[0] }, () => { }),
+        "duplicate cache targets are rejected and rolled back");
+    Check(EnemyPackFiles.Find(pack).All(path => !path.Contains(".cache")) &&
+        EnemyPackFiles.Find(folder).Count() == 2 && EnemyPackFiles.Find(folder, true).Count() == 3,
+        "pack discovery prunes cache manifests and includes drafts only for the editor");
 }
 finally { Directory.Delete(root, recursive: true); } // Only the fresh GUID test directory above.
 Console.WriteLine($"{checks} regression checks passed.");

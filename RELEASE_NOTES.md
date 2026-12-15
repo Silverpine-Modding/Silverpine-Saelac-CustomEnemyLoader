@@ -1,23 +1,20 @@
-# Custom Enemy Loader 1.4.3
+# Custom Enemy Loader 1.4.5
 
 Created by **Saelac and ChatGPT**.
 
 ## Requirements
 
 - Silverpine 1.7.3 and BepInEx 5.
-- **[ModdingTools 1.13.0 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases) is required.** Version 1.12.1 is not compatible; this release uses the shared art-cache API. ModdingTools is distributed separately.
+- **[ModdingTools 1.13.1 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases) is required.** ModdingTools is distributed separately.
 - Custom Item Loader is optional, for selecting its registered items in enemy loot pools.
 
-## Changes since 1.4.2
+## Changes since 1.4.4
 
-- Custom enemy sprites now explicitly use Silverpine's native diffuse-lit material, including enemies cloned from unlit base prefabs.
-- Applies automatically to single-image, directional-image, shared-library, and GLB/cached-image visuals. Boss and timed templates and saved enemies inherit the same lighting material.
-- Existing artwork and distributed caches need no regeneration or JSON changes. Restart the game after updating.
-- Only the custom enemy renderer's material reference changes; native enemies, sprite tints, projectile effects, and shared image files are untouched. Editor previews remain unlit image previews.
-- If the game's diffuse material is unavailable, the loader warns once and preserves the cloned material so enemies remain loadable.
-- Added 11 lighting-helper and compiled-integration regression checks.
-
-The auto-expanding multiline fields, tabbed editor, shared art library, per-direction offsets, corrected grass-ground preview, and readable action buttons are retained.
+- Random spawns draw without sorting the tile. Dungeon rules match concrete dungeon types. Boss and timed checks use the live enemy registry; timed waves can retry when every turf is occupied.
+- Defeats are recorded before the death fade. Loading an older world clears stale boss and wave history, and the old-save ability fallback restores custom attacks.
+- The editor checks disk revisions, keeps separate recovery drafts per JSON, and commits pending GLB views alongside the pack. Failed writes roll back the affected views.
+- Reduced GLB readback and thumbnail work. Damaged authoring caches can regenerate. Custom sprites retain their placement in water.
+- Improved numeric precision, drag cancellation, spawn ID generation, passive wandering, custom audio fallback, projectile cleanup, custom item lookup and quality updates. Added validation for conflicting IDs, invalid values and excessive loot/bubble counts.
 
 Existing JSON packs, distributed directional PNG caches, disabled markers, and saved enemy prefab names remain compatible. Recipients do not need an authoring GLB when the pack includes its complete four-view cache.
 
@@ -32,6 +29,6 @@ Keep your existing packs under `BepInEx/config/CustomEnemyLoader/` and restart t
 ## Verification
 
 - Release build passed with zero warnings and zero errors.
-- All 70 regression checks passed, including native-material assignment, clone isolation, tint/art preservation, missing-resource recovery, and compiled coverage of every enemy visual mode.
-- Live day/night and lantern rendering has not been visually tested for this build.
+- Automated checks cover file transactions, numeric editing, spawning, lighting, offsets and compiled hook signatures against the installed game.
+- Live gameplay, GPU rendering and frame-time profiling have not been tested for this build.
 - No installed pack JSON or artwork files were edited.

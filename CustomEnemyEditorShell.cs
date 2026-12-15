@@ -12,6 +12,7 @@ namespace SilverpineMods.CustomEnemyLoader;
 internal sealed partial class CustomEnemyEditorUI
 {
     private static readonly string[] ViewNames = { "Down", "Left", "Up", "Right" };
+    private static readonly string[] PreviewTabs = { "Artwork", "World" };
     private int editorTab, previewTab = 1, previewDirection, previewGeneration;
     private bool packPickerOpen, packSettingsOpen, assetLibraryOpen, removeConfirmation;
     private SharedArtLibrary.Entry? artDeleteConfirmation;
@@ -25,8 +26,10 @@ internal sealed partial class CustomEnemyEditorUI
     private readonly List<Texture2D> skinTextures = new();
     private readonly List<SharedArtLibrary.Entry> libraryEntries = new();
     private readonly Dictionary<string, Sprite> libraryThumbnails = new();
-    private readonly HashSet<string> failedLibraryThumbnails = new();
+    private readonly Dictionary<string, string> failedLibraryThumbnails = new();
+    private SharedArtLibrary.Entry[]? matchingArt;
     private VisualDefinition? draggedVisual;
+    private VisualOffsets? offsetsBeforeDrag;
     private int draggedDirection, offsetControl;
     private Vector2 dragMouse, dragStart;
     private float dragTileSize;
@@ -37,7 +40,7 @@ internal sealed partial class CustomEnemyEditorUI
     private int escapeHandledFrame = -1;
 
     private bool HasUnsavedChanges => document != null &&
-        JsonConvert.SerializeObject(document.Pack) != savedDocumentJson;
+        (document.PendingViews.Count != 0 || JsonConvert.SerializeObject(document.Pack) != savedDocumentJson);
 
     private void RequestAction(Action action)
     {
@@ -81,7 +84,11 @@ internal sealed partial class CustomEnemyEditorUI
         {
             Action? action = pendingAction; pendingAction = null;
             if (document != null && !string.IsNullOrEmpty(savedDocumentJson))
+            {
+                document.PendingModelSeparations.Clear();
+                document.PendingViews.Clear();
                 document.Pack = JsonConvert.DeserializeObject<EnemyPackDefinition>(savedDocumentJson)!;
+            }
             else document = null;
             action?.Invoke(); GUIUtility.ExitGUI();
         }
@@ -172,7 +179,7 @@ internal sealed partial class CustomEnemyEditorUI
         if (packPickerOpen)
         {
             fileScroll = GUILayout.BeginScrollView(fileScroll, GUILayout.MaxHeight(220));
-            foreach (PackDocument candidate in documents.ToArray())
+            foreach (PackDocument candidate in documents)
                 if (GUILayout.Button((candidate.Pack.packId ?? Path.GetFileName(candidate.Path)) +
                     (candidate.IsDraft ? " (draft)" : candidate.IsEnabled ? "" : " (disabled)")))
                 { RequestAction(() => { SelectDocument(candidate); packPickerOpen = false; assetLibraryOpen = false; }); GUIUtility.ExitGUI(); }
@@ -184,7 +191,7 @@ internal sealed partial class CustomEnemyEditorUI
         if (document != null)
         {
             GUILayout.Label(document.IsDraft ? "Draft · not loaded by the game" : document.IsEnabled ? "Enabled at startup" : "Disabled at startup", editorMuted!);
-            GUI.enabled = !document.IsDraft && File.Exists(document.Path);
+            GUI.enabled = !document.IsDraft && document.DiskText != null;
             if (GUILayout.Button(document.IsEnabled ? "Disable pack" : "Enable pack"))
             { SetCurrentPackEnabled(!document.IsEnabled); GUIUtility.ExitGUI(); }
             GUI.enabled = true;
@@ -206,7 +213,7 @@ internal sealed partial class CustomEnemyEditorUI
             {
                 EnemyDefinition value = document.Pack.enemies[i];
                 string title = value.name ?? value.id ?? "Unnamed enemy";
-                if ((title + " " + value.id).IndexOf(enemySearch, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (enemySearch.Length != 0 && (title + " " + value.id).IndexOf(enemySearch, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 string subtitle = value.passive ? "Passive" : "Hostile";
                 if ((value.bossSpawns?.Count ?? 0) > 0) subtitle += " · Boss";
                 if (GUILayout.Button(title + "\n" + subtitle, i == selectedEnemy ? editorSelected! : GUI.skin.button))
@@ -229,7 +236,8 @@ internal sealed partial class CustomEnemyEditorUI
             if (GUILayout.Button("Remove") && CurrentEnemy != null)
             {
                 CancelOffsetDrag();
-                document!.Pack.enemies!.RemoveAt(selectedEnemy);
+                document!.PendingViews.Remove(CurrentEnemy);
+                document.Pack.enemies!.RemoveAt(selectedEnemy);
                 selectedEnemy = Mathf.Clamp(selectedEnemy, 0, document.Pack.enemies.Count - 1);
                 SelectionChanged(); GUIUtility.ExitGUI();
             }
@@ -271,7 +279,7 @@ internal sealed partial class CustomEnemyEditorUI
         GUILayout.BeginVertical(GUI.skin.box, GUILayout.Width(420));
         previewScroll = GUILayout.BeginScrollView(previewScroll);
         GUILayout.Label("Preview", editorHeading!);
-        int next = GUILayout.Toolbar(previewTab, new[] { "Artwork", "World" });
+        int next = GUILayout.Toolbar(previewTab, PreviewTabs);
         if (next != previewTab) { CancelOffsetDrag(); previewTab = next; GUIUtility.ExitGUI(); }
         if (previewSprites.Length > 1)
         {
@@ -331,6 +339,8 @@ internal sealed partial class CustomEnemyEditorUI
             if (art.Contains(e.mousePosition))
             {
                 VisualOffset offset = visuals.offsets?.Get(direction) ?? new VisualOffset();
+                offsetsBeforeDrag = visuals.offsets;
+                visuals.offsets = offsetsBeforeDrag?.Copy();
                 draggedVisual = visuals; draggedDirection = direction; dragMouse = e.mousePosition;
                 dragStart = new Vector2(offset.x, offset.y); dragTileSize = tile;
                 offsetControl = control; GUIUtility.hotControl = control;
@@ -344,7 +354,7 @@ internal sealed partial class CustomEnemyEditorUI
                 Vector2 delta = (e.mousePosition - dragMouse) / dragTileSize;
                 SetOffset(draggedVisual, draggedDirection, dragStart.x + delta.x, dragStart.y - delta.y, true); e.Use();
             }
-            if (e.type == EventType.MouseUp && e.button == 0) { draggedVisual = null; GUIUtility.hotControl = 0; e.Use(); }
+            if (e.type == EventType.MouseUp && e.button == 0) { draggedVisual = null; offsetsBeforeDrag = null; GUIUtility.hotControl = 0; e.Use(); }
             if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape) { CancelOffsetDrag(); e.Use(); }
         }
         if (GUIUtility.keyboardControl == control && e.type == EventType.KeyDown)
@@ -364,15 +374,22 @@ internal sealed partial class CustomEnemyEditorUI
     {
         if (float.IsNaN(x) || float.IsInfinity(x) || float.IsNaN(y) || float.IsInfinity(y)) return;
         visuals.offsets ??= new VisualOffsets();
-        visuals.offsets.Set(direction, (float)Math.Round(Mathf.Clamp(x, -100, 100), 3),
-            (float)Math.Round(Mathf.Clamp(y, -100, 100), 3));
+        if (clearNumbers)
+        {
+            x = (float)Math.Round(Mathf.Clamp(x, -100, 100), 3);
+            y = (float)Math.Round(Mathf.Clamp(y, -100, 100), 3);
+        }
+        visuals.offsets.Set(direction, x, y);
         if (clearNumbers) { numberText.Remove("offset." + direction + ".x"); numberText.Remove("offset." + direction + ".y"); }
     }
 
     private void CancelOffsetDrag()
     {
         if (draggedVisual == null) return;
-        SetOffset(draggedVisual, draggedDirection, dragStart.x, dragStart.y, true);
+        draggedVisual.offsets = offsetsBeforeDrag;
+        offsetsBeforeDrag = null;
+        numberText.Remove("offset." + draggedDirection + ".x");
+        numberText.Remove("offset." + draggedDirection + ".y");
         draggedVisual = null;
         if (GUIUtility.hotControl == offsetControl) GUIUtility.hotControl = 0;
     }
@@ -420,7 +437,7 @@ internal sealed partial class CustomEnemyEditorUI
     private void ReloadArtLibrary()
     {
         libraryRevision = SharedArtApi.Revision;
-        ClearLibraryThumbnails(); libraryEntries.Clear();
+        ClearLibraryThumbnails(); libraryEntries.Clear(); matchingArt = null;
         try { libraryEntries.AddRange(SharedArtLibrary.ReadEntries(message => Plugin.Log.LogWarning("Art library: " + message))); }
         catch (Exception error) { status = "Cannot read shared art: " + error.Message; }
         if (artDeleteConfirmation != null && !libraryEntries.Any(e => e.id == artDeleteConfirmation.id)) artDeleteConfirmation = null;
@@ -445,15 +462,15 @@ internal sealed partial class CustomEnemyEditorUI
             GUILayout.EndHorizontal(); GUILayout.EndVertical(); return;
         }
         string search = DrawWrappedInput(librarySearch, 1450);
-        if (search != librarySearch) { librarySearch = search; libraryPage = 0; ClearLibraryThumbnails(); }
+        if (search != librarySearch) { librarySearch = search; matchingArt = null; libraryPage = 0; ClearLibraryThumbnails(); GUIUtility.ExitGUI(); }
         GUILayout.BeginHorizontal();
-        if (GUILayout.Button("Index existing enemy art")) IndexExistingArt();
+        if (GUILayout.Button("Index existing enemy art")) { IndexExistingArt(); GUIUtility.ExitGUI(); }
         GUI.enabled = CurrentEnemy != null;
-        if (GUILayout.Button("Add current art")) PublishCurrentArt();
+        if (GUILayout.Button("Add current art")) { PublishCurrentArt(); GUIUtility.ExitGUI(); }
         GUI.enabled = true;
-        if (GUILayout.Button("Refresh library")) ReloadArtLibrary();
+        if (GUILayout.Button("Refresh library")) { ReloadArtLibrary(); GUIUtility.ExitGUI(); }
         GUILayout.EndHorizontal();
-        SharedArtLibrary.Entry[] entries = libraryEntries.Where(e => (e.originalName + " " + e.sourceFileName)
+        SharedArtLibrary.Entry[] entries = matchingArt ??= libraryEntries.Where(e => (e.originalName + " " + e.sourceFileName)
             .IndexOf(librarySearch, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
         int pages = Math.Max(1, (entries.Length + 7) / 8); libraryPage = Mathf.Clamp(libraryPage, 0, pages - 1);
         libraryScroll = GUILayout.BeginScrollView(libraryScroll);
@@ -478,15 +495,16 @@ internal sealed partial class CustomEnemyEditorUI
         GUILayout.Label(entry.originalName, editorHeading!);
         GUILayout.Label(entry.sourceFileName + " · " + entry.views.Length + " view(s)", editorMuted!);
         Rect rect = GUILayoutUtility.GetRect(180, 180, GUILayout.ExpandWidth(true));
-        try
+        if (failedLibraryThumbnails.TryGetValue(entry.id, out string failure))
+            GUI.Label(rect, failure);
+        else try
         {
-            if (failedLibraryThumbnails.Contains(entry.id)) throw new InvalidDataException("Refresh after repairing this image.");
             if (!libraryThumbnails.TryGetValue(entry.id, out Sprite thumbnail))
             {
                 var texture = new Texture2D(2, 2, TextureFormat.ARGB32, false);
                 try
                 {
-                    if (!texture.LoadImage(File.ReadAllBytes(SharedArtLibrary.Resolve(entry.views[0])), false))
+                    if (!texture.LoadImage(File.ReadAllBytes(SharedArtLibrary.Resolve(entry.views[0])), true))
                         throw new InvalidDataException("Image cannot be decoded.");
                     texture.filterMode = FilterMode.Point;
                     thumbnail = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), new Vector2(.5f, .5f), 32);
@@ -496,8 +514,8 @@ internal sealed partial class CustomEnemyEditorUI
             }
             DrawSpriteTexture(thumbnail, FitRect(rect, thumbnail.rect.width, thumbnail.rect.height));
         }
-        catch (Exception error) { failedLibraryThumbnails.Add(entry.id); GUI.Label(rect, "Preview unavailable: " + error.Message); }
-        GUI.enabled = CurrentEnemy != null && !failedLibraryThumbnails.Contains(entry.id);
+        catch (Exception error) { GUI.Label(rect, failedLibraryThumbnails[entry.id] = "Preview unavailable: " + error.Message); }
+        GUI.enabled = CurrentEnemy != null && !failedLibraryThumbnails.ContainsKey(entry.id);
         if (GUILayout.Button("Use cached art")) { UseLibraryEntry(entry); GUIUtility.ExitGUI(); }
         GUI.enabled = true;
         if (GUILayout.Button("Delete from library")) { artDeleteConfirmation = entry; GUIUtility.ExitGUI(); }
@@ -535,6 +553,7 @@ internal sealed partial class CustomEnemyEditorUI
         {
             CancelOffsetDrag(); CurrentEnemy.visuals ??= new VisualDefinition();
             ApplyLibraryEntry(CurrentEnemy.visuals, entry, GetPackFolder());
+            document!.PendingViews.Remove(CurrentEnemy);
             assetLibraryOpen = false; editorTab = 1; previewDirection = 0; RefreshPreview();
             status = "Cached art copied into this pack. Save to keep it; no GLB or shared library is required by recipients.";
         }
@@ -548,6 +567,10 @@ internal sealed partial class CustomEnemyEditorUI
         bool model = !string.IsNullOrWhiteSpace(visuals.model);
         string? modelPath = model ? EnemyVisualLoader.ResolveModelPath(folder, id, visuals.model!) : null;
         string source = model ? visuals.model! : visuals.image ?? visuals.directionalImages?.down ?? "";
+        if (model && document != null && document.PendingViews.TryGetValue(enemy, out var pending))
+            return SharedArtLibrary.Publish(visuals.artOriginalName ?? SharedArtLibrary.OriginalModelName(modelPath),
+                Path.GetFileName(source), ArtDirections.SwapLibrarySides(pending.Pngs),
+                modelPath != null && File.Exists(modelPath) ? SharedArtLibrary.FileHash(modelPath) : null);
         string[] paths = model ? ViewNames.Select(n => Path.Combine(EnemyVisualLoader.GetCacheDirectory(folder, id), n.ToLowerInvariant() + ".png")).ToArray()
             : visuals.directionalImages != null ? new[] { visuals.directionalImages.down!, visuals.directionalImages.left!, visuals.directionalImages.up!, visuals.directionalImages.right! }.Select(p => ResolveAsset(folder, p)).ToArray()
             : new[] { ResolveAsset(folder, source) };
@@ -597,9 +620,12 @@ internal sealed partial class CustomEnemyEditorUI
     protected override void OnDisable()
     {
         artDeleteConfirmation = null;
+        pendingAction = null;
+        CancelOffsetDrag();
         if (open && HasUnsavedChanges) TrySaveDraft();
-        CancelOffsetDrag(); ClearPreview(); ClearLibraryThumbnails();
-        open = false; pickerOpen = false;
+        ClearPreview(); ClearLibraryThumbnails();
+        open = false; pickerOpen = false; packPickerOpen = false; assetLibraryOpen = false;
+        document = null; documents.Clear(); libraryEntries.Clear(); matchingArt = null;
         base.OnDisable();
     }
 

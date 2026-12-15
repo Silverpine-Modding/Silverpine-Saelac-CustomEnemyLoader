@@ -10,7 +10,11 @@ dotnet run --project "Plugin Development/CustomEnemyLoader/Tests/RegressionCheck
 The checks exercise text-box sizing and newline preservation, production offset math/serialization, direction interchange,
 the ModdingTools shared art file protocol, pack independence from authoring files,
 model deduplication and collision handling, safe embedded-source removal,
-traversal rejection, and transactional cache replacement/cancellation.
+traversal rejection, transactional cache replacement/cancellation, multi-cache
+rollback after a failed JSON write, revision-aware drafts, stale edit rejection,
+numeric precision, invalid input, spawn selection, and overnight wave timing.
+The compiled checks also compare Harmony hook targets, parameter names and field
+types with the installed game. These checks do not run Harmony or launch Unity.
 All fixtures use a fresh GUID temporary directory.
 The host links the framework's pure file implementations for testing; the actual
 plugin references the installed ModdingTools assembly and does not embed them.
@@ -37,3 +41,10 @@ Manual in-game checks: open through ModdingTools, visit every tab, switch previe
 directions, drag/nudge/reset offsets, cancel a drag/picker with Escape, switch away
 from unsaved edits, import an existing shared entry, and build a GLB while changing
 selection to confirm cancellation. Do not save test edits into a released pack.
+Use a disposable pack to verify that building then discarding preserves the
+previous cache, and that saving updates all four views. Test a scaled enemy
+entering water, passage between tiles with a blocked arrival point, a one-time
+boss killed before saving, and a timed wave through midnight and save/reload.
+Check that an older save without plugin state doesn't inherit the first world's
+defeated bosses. Check passive wandering after a failed flee and auto/explicit
+tiers on a multi-component item.

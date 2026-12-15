@@ -28,6 +28,10 @@ internal sealed class VisualOffsets
     public VisualOffset? up;
     public VisualOffset? right;
 
+    // Set replaces the whole direction, so a shallow snapshot preserves all
+    // original values (including unset directions) while a drag is in progress.
+    internal VisualOffsets Copy() => (VisualOffsets)MemberwiseClone();
+
     internal VisualOffset Get(int direction) => direction switch
     {
         1 => left ?? new VisualOffset(),

@@ -1,6 +1,6 @@
 # Silverpine Custom Enemy Loader
 
-`CustomEnemyLoader` 1.4.4 adds JSON-defined enemies to Silverpine through BepInEx.
+`CustomEnemyLoader` 1.4.5 adds JSON-defined enemies to Silverpine through BepInEx.
 Enemy packs can reuse a base-game enemy's movement, collision, loot, shadow,
 and other components while replacing its name, health, behavior, combat
 abilities, visuals, sounds, and world-generation locations.
@@ -19,6 +19,19 @@ The editor's Artwork/World previews remain image previews, not lighting simulati
 Native enemies, projectile effects, and the shared artwork files are unchanged.
 If the game's diffuse material is unavailable, a warning is logged and the
 cloned material is retained so the enemy can still load.
+
+## Changes in 1.4.5
+
+Random spawns now check turfs as needed without sorting the entire tile.
+Boss music uses tile bounds, and scheduled waves check Silverpine's live enemy
+list. Boss defeats and wave history reset before loading another world, even
+when the incoming save predates this plugin. Existing prefab names are unchanged.
+Custom sprites retain their pivot, scale, and offsets when submerged.
+
+The editor stages GLB views until **Save Pack** and checks for external edits
+before replacing JSON. Opening a tab no longer rounds numeric values. Active
+invalid numbers must be corrected before saving; changing enemies resets the
+input boxes to the last valid values.
 
 ## Shared-library deletion (1.4.4)
 
@@ -136,10 +149,15 @@ Drafts and unsaved new packs cannot be toggled. Disabling a pack needed by an
 existing save has the same missing-prefab consequences as temporarily removing
 that pack; re-enable the same pack and restart before loading that save again.
 
-Incomplete new packs and failed saves are preserved as `enemies.enemy-draft`.
-They appear in the pack selector with a **(draft)** suffix but are ignored by the
-runtime enemy loader until they pass validation and are saved as
-`enemies.json`.
+New packs use `enemies.enemy-draft` for recovery. Failed saves of an existing
+pack use `<original>.json.<revision>.enemy-draft`. The revision identifies the
+original JSON at the time it was opened. Drafts are ordinary JSON, appear in
+the pack selector as **(draft)**, and are never loaded by the game.
+Saving a recovered draft writes back to its original file only if it hasn't
+changed. Legacy unversioned drafts cannot overwrite existing JSON. If a
+conflict is reported, compare the files and merge your changes manually, then
+reload the pack list. A draft stores settings, not pending rendered images;
+rebuild unsaved GLB views after reopening it.
 
 The editor writes distributable packs inside
 `BepInEx/config/CustomEnemyLoader/`. Ordinary imported assets are copied into
@@ -352,7 +370,7 @@ for this distinction.
 }
 ```
 
-`min` and `max` are inclusive numbers of weighted rolls. Each roll selects one
+`min` and `max` are inclusive numbers of weighted rolls (0–10,000). Each roll selects one
 entry; entries can be selected more than once. Every `weight` must be greater
 than zero. Relative weights matter, so weights `4` and `1` give the first item
 an 80% selection chance.
@@ -545,12 +563,14 @@ their primitive/material-slot order back to the source glTF material indices.
 1. In **GLB Model** mode, use **Browse**. The editor copies the selected source
    into `BepInEx/shared/ArtLibrary/models/` outside the pack.
 2. Set rotation, alpha cutoff, scale, pivot, and directional offsets as desired.
-3. Select **Build Cache + Separate GLB**. This renders `down.png`, `left.png`,
-   `up.png`, and `right.png` into the pack's derived `.cache` directory. For an
+3. Select **Build Cache + Separate GLB**. This previews `down.png`, `left.png`,
+   `up.png`, and `right.png` and publishes reusable art to the shared library.
+   Only **Save Pack** installs the views in the pack's `.cache` directory. For an
    older pack that still embeds its GLB, the same action copies that source to
    the authoring store. The embedded copy is removed only after a successful
    **Save Pack**, and only if no other saved enemy or draft still references it.
-   Discarding edits or a failed save never removes the source GLB.
+   Discarding edits or a failed save does not remove the source GLB or replace
+   previously saved views. Shared library imports remain available.
 4. Save the pack and distribute only its folder under `CustomEnemyLoader`.
 
 Recipients do not need the GLB or shared art library. At startup the
@@ -598,7 +618,7 @@ Use these exact `biome` values:
 | `FloodedCaverns` | `FloodedCavernsTileGenerator` |
 | `FrozenFortress` | `FrozenFortressTileGenerator` |
 | `SwampTemple` | `SwampTempleTileGenerator` |
-| `Dungeon` | `DungeonTileGenerator` |
+| `Dungeon` | All generators derived from `DungeonTileGenerator`; specific dungeon rules are additive |
 | `Silverpine` | Only the world tile named `Silverpine` (matched by tile name) |
 
 `Silverpine` is deliberately matched by the world tile's name. Although the
@@ -735,7 +755,9 @@ available when its internal counter is greater than the configured cooldown.
 
 `minPower` and `maxPower` mean damage for attacks, but the native
 `applyStatusEffect` ability interprets them as the minimum and maximum status
-duration in turns.
+duration in turns. Power is limited to 1,000,000,000 to keep modified rolls
+within the game's integer range. For `spawnStunBubbles` the maximum is 1,000
+because each bubble creates a separate game object.
 
 ### Custom OGG sounds
 

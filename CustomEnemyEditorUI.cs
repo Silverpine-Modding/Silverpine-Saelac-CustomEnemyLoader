@@ -4,7 +4,6 @@ using Newtonsoft.Json;
 using Silverpine.ModdingTools;
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using UnityEngine;
@@ -67,6 +66,9 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         { "Normal", "True", "Fire", "Frost" };
     private static readonly string[] StatusEffects =
         { "None", "poison", "frostPoison", "burning", "stunned", "confused", "slowed" };
+    private static readonly string[] RequiredStatusEffects = StatusEffects.Skip(1).ToArray();
+    private static readonly string[] EditorTabs = { "Enemy", "Appearance", "Combat", "Spawning" };
+    private static readonly string[] VisualModes = { "Single Image", "4 Images", "GLB Model", "Cached art" };
     private const string CustomProjectileOption = "Custom / modded resource";
     private static readonly string[] ProjectileChoices =
     {
@@ -109,7 +111,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
     private static CustomEnemyEditorUI? instance;
 
     private readonly List<PackDocument> documents = new();
-    private readonly Dictionary<string, string> numberText = new();
+    private readonly EditorNumberFields numberText = new();
     private readonly List<UnityEngine.Object> ownedPreviewObjects = new();
     private readonly Dictionary<string, bool> expandedSections = new()
     {
@@ -138,12 +140,14 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
     private sealed class PackDocument
     {
         internal string Path = "";
+        internal string? DiskText;
+        internal string? WrittenDraft;
+        internal bool IsEnabled;
         internal EnemyPackDefinition Pack = new();
         internal readonly Dictionary<string, string> PendingModelSeparations = new(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<EnemyDefinition, DirectionalCacheFiles.Change> PendingViews = new();
         internal bool IsDraft =>
             Path.EndsWith(".enemy-draft", StringComparison.OrdinalIgnoreCase);
-        internal bool IsEnabled =>
-            !IsDraft && !EnemyPackLoader.IsPackDisabled(Path);
     }
 
     internal static void Open(ModToolSession session)
@@ -249,14 +253,16 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
             : (string.IsNullOrWhiteSpace(document.Path)
                 ? "New unsaved pack"
                 : Path.GetFileName(document.Path)));
+        GUI.enabled = pendingAction == null;
         if (ActionButton("Asset library", 150))
         { OpenArtLibrary(); GUIUtility.ExitGUI(); }
-        GUI.enabled = document != null && !generatingPreview;
+        GUI.enabled = pendingAction == null && document != null && !generatingPreview;
         if (ActionButton("Save Pack", 130))
         { SaveCurrent(); GUIUtility.ExitGUI(); }
-        GUI.enabled = true;
+        GUI.enabled = pendingAction == null;
         if (ActionButton("Back to Mods", 150))
         { RequestAction(Close); GUIUtility.ExitGUI(); }
+        GUI.enabled = true;
         GUILayout.EndHorizontal();
     }
 
@@ -276,7 +282,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
 
         GUILayout.Label(enemy.name ?? "Unnamed enemy", editorHeading!);
         GUILayout.Label(enemy.id ?? "", editorMuted!);
-        int nextTab = GUILayout.Toolbar(editorTab, new[] { "Enemy", "Appearance", "Combat", "Spawning" });
+        int nextTab = GUILayout.Toolbar(editorTab, EditorTabs);
         if (nextTab != editorTab)
         { CancelOffsetDrag(); editorTab = nextTab; detailsScroll = Vector2.zero; GUIUtility.ExitGUI(); }
         GUILayout.Space(14);
@@ -346,6 +352,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         bool overrideSpeed = enemy.pathfinding != null;
         bool nextOverrideSpeed = GUILayout.Toggle(
             overrideSpeed, "Override clone pathfinding speed bonus");
+        if (nextOverrideSpeed != overrideSpeed) numberText.Remove("enemy.pathfinding.speedBonus");
         if (nextOverrideSpeed && enemy.pathfinding == null)
             enemy.pathfinding = new PathfindingDefinition();
         else if (!nextOverrideSpeed && enemy.pathfinding != null)
@@ -371,12 +378,12 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         int currentMode = !string.IsNullOrWhiteSpace(visuals.artAssetId) ? 3 : visuals.model != null
             ? 2
             : visuals.directionalImages != null ? 1 : 0;
-        int nextMode = GUILayout.Toolbar(
-            currentMode, new[] { "Single Image", "4 Images", "GLB Model", "Cached art" });
+        int nextMode = GUILayout.Toolbar(currentMode, VisualModes);
         if (nextMode != currentMode)
         {
             if (nextMode == 3) { OpenArtLibrary(); GUIUtility.ExitGUI(); return; }
             CancelOffsetDrag();
+            document!.PendingViews.Remove(enemy);
             SetVisualMode(visuals, nextMode);
             RefreshPreview();
             GUIUtility.ExitGUI();
@@ -386,7 +393,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
             "In-game sprite scale",
             "visual.scale",
             visuals.scale,
-            value => { if (value >= .1f && value <= 10f) visuals.scale = value; });
+            value => visuals.scale = value);
         GUILayout.Label(
             "1 = normal size; 2 = twice as large. Collision is unchanged.");
 
@@ -402,6 +409,8 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         else if (!nextCustomPivot && customPivot)
         {
             visuals.pivot = null;
+            numberText.Remove("visual.pivot.x");
+            numberText.Remove("visual.pivot.y");
         }
         if (visuals.pivot is { Length: 2 })
         {
@@ -410,11 +419,11 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
             DrawFloatInline(
                 "visual.pivot.x",
                 visuals.pivot[0],
-                value => visuals.pivot[0] = Mathf.Clamp01(value));
+                value => visuals.pivot[0] = value);
             DrawFloatInline(
                 "visual.pivot.y",
                 visuals.pivot[1],
-                value => visuals.pivot[1] = Mathf.Clamp01(value));
+                value => visuals.pivot[1] = value);
             GUILayout.EndHorizontal();
         }
         GUILayout.Label(
@@ -448,7 +457,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         else
         {
             DrawAssetPath("GLB model", visuals.model ?? "",
-                value => visuals.model = value,
+                value => { visuals.model = value; document!.PendingViews.Remove(enemy); ClearPreview(); },
                 path => BrowseGlbAuthoringSource(enemy, visuals));
             if (!string.IsNullOrWhiteSpace(visuals.model))
                 GUILayout.Label(
@@ -456,14 +465,19 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
                     "BepInEx/shared/ArtLibrary/models. Legacy authoring folders remain readable.");
             GUILayout.BeginHorizontal();
             GUILayout.Label("Rotation X / Y / Z", GUILayout.Width(FieldLabelWidth));
-            visuals.rotation ??= new[] { 0f, 0f, 0f };
+            Vector3 rotation = visuals.Rotation;
+            void SetAxis(int axis, float value)
+            {
+                if (visuals.rotation is not { Length: 3 }) visuals.rotation = new float[3];
+                visuals.rotation[axis] = value;
+            }
             for (int axis = 0; axis < 3; axis++)
             {
                 int captured = axis;
                 DrawFloatInline(
                     $"visual.rotation.{axis}",
-                    visuals.rotation[axis],
-                    value => visuals.rotation[captured] = value);
+                    rotation[axis],
+                    value => SetAxis(captured, value));
             }
             GUILayout.EndHorizontal();
             DrawFloat(
@@ -475,7 +489,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Rotate Y -90°"))
             {
-                visuals.rotation[1] -= 90f;
+                SetAxis(1, rotation.y - 90f);
                 numberText.Remove("visual.rotation.1");
             }
             GUI.enabled = !generatingPreview;
@@ -487,7 +501,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
             GUI.enabled = true;
             if (GUILayout.Button("Rotate Y +90°"))
             {
-                visuals.rotation[1] += 90f;
+                SetAxis(1, rotation.y + 90f);
                 numberText.Remove("visual.rotation.1");
             }
             GUILayout.EndHorizontal();
@@ -605,11 +619,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
                 value => ability.cooldown = value);
         }
 
-        if (new[]
-            {
-                "basicattack", "projectile", "applystatuseffect", "harmsanity",
-                "lines", "spawnstunbubbles"
-            }.Contains(type))
+        if (type is "basicattack" or "projectile" or "applystatuseffect" or "harmsanity" or "lines" or "spawnstunbubbles")
         {
             string unit = type == "applystatuseffect" ? "turns" : type == "spawnstunbubbles" ? "bubbles" :
                 type == "harmsanity" ? "sanity loss" : "damage";
@@ -619,11 +629,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
                 value => ability.maxPower = value);
         }
 
-        if (new[]
-            {
-                "projectile", "ice", "lines", "screech", "sermon",
-                "spawnstunbubbles", "avatar"
-            }.Contains(type))
+        if (type is "projectile" or "ice" or "lines" or "screech" or "sermon" or "spawnstunbubbles" or "avatar")
         {
             DrawFloat("Range", key + "range", ability.range,
                 value => ability.range = value);
@@ -656,10 +662,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         {
             string currentProjectile = ability.projectile ??
                                        "MiscPrefabs/prefab_projectile_ooze";
-            string selectedProjectile = ProjectileChoices
-                .Take(ProjectileChoices.Length - 1)
-                .Any(value => value.Equals(
-                    currentProjectile, StringComparison.OrdinalIgnoreCase))
+            string selectedProjectile = IndexOf(ProjectileChoices, currentProjectile) >= 0
                     ? currentProjectile
                     : CustomProjectileOption;
             DrawChoice(
@@ -714,7 +717,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
                 ? "None"
                 : ability.statusEffect!;
             string[] choices = type == "applystatuseffect"
-                ? StatusEffects.Skip(1).ToArray()
+                ? RequiredStatusEffects
                 : StatusEffects;
             if (type == "applystatuseffect" && current == "None")
                 current = "poison";
@@ -776,7 +779,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         {
             enemy.bossSpawns.Add(new BossSpawnDefinition
             {
-                id = "boss_" + (enemy.bossSpawns.Count + 1),
+                id = NextRuleId("boss_", enemy.bossSpawns.Select(s => s.id)),
                 x = 0,
                 y = 0,
                 respawnAfterDeath = false
@@ -910,7 +913,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         {
             enemy.silverpineTimedSpawns.Add(new SilverpineTimedSpawnDefinition
             {
-                id = "night_outskirts_" + (enemy.silverpineTimedSpawns.Count + 1),
+                id = NextRuleId("night_outskirts_", enemy.silverpineTimedSpawns.Select(s => s.id)),
                 startHour = 20,
                 endHour = 5,
                 min = 1,
@@ -954,10 +957,19 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         }
     }
 
+    private static string NextRuleId(string prefix, IEnumerable<string?> ids)
+    {
+        var used = new HashSet<string?>(ids, StringComparer.OrdinalIgnoreCase);
+        int suffix = used.Count + 1;
+        while (used.Contains(prefix + suffix)) suffix++;
+        return prefix + suffix;
+    }
+
     private void DrawLoot(EnemyDefinition enemy)
     {
         bool configured = enemy.loot != null;
         bool nextConfigured = GUILayout.Toggle(configured, "Configure custom loot pool");
+        if (nextConfigured != configured) numberText.Clear();
         if (nextConfigured && enemy.loot == null)
             enemy.loot = new LootDefinition();
         else if (!nextConfigured && enemy.loot != null)
@@ -972,7 +984,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         loot.entries ??= new List<LootEntryDefinition>();
         DrawChoice("Loot mode", loot.mode, LootModes, value => loot.mode = value);
         GUILayout.Label(
-            loot.mode.Equals("AddToClone", StringComparison.OrdinalIgnoreCase)
+            string.Equals(loot.mode, "AddToClone", StringComparison.OrdinalIgnoreCase)
                 ? "Adds these rolls after the clone's original loot drops."
                 : "Replaces the clone's original loot; an empty pool drops nothing.");
         DrawInt("Minimum rolls", "loot.min", loot.min, value => loot.min = value);
@@ -993,13 +1005,6 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         for (int i = 0; i < loot.entries.Count; i++)
         {
             LootEntryDefinition entry = loot.entries[i];
-            if (string.IsNullOrWhiteSpace(entry.tier) &&
-                CustomEnemyItemResolver.TryGetLegacyQuality(
-                    entry.item, out Quality legacyQuality))
-            {
-                entry.tier = legacyQuality.ToString();
-                entry.item = CustomEnemyItemResolver.StripLegacyQuality(entry.item);
-            }
             GUILayout.BeginVertical(GUI.skin.box);
             GUILayout.BeginHorizontal();
             CompactLabel($"#{i + 1}", 28);
@@ -1199,11 +1204,10 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
     {
         GUILayout.BeginHorizontal();
         GUILayout.Label(label, GUILayout.Width(FieldLabelWidth));
-        string text = NumberText(key, value.ToString(CultureInfo.InvariantCulture));
+        string text = numberText.Text(key, value);
         string next = DrawWrappedInput(text, DetailsInputMaxWidth);
-        numberText[key] = next;
-        if (int.TryParse(next, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed != value)
-            assign(parsed);
+        if (next != text && !numberText.Edit(key, next, assign))
+            status = "Invalid integer for " + label + ". The last valid value is retained.";
         GUILayout.EndHorizontal();
     }
 
@@ -1225,16 +1229,13 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         float value,
         Action<float> assign)
     {
-        string text = NumberText(key, value.ToString("0.###", CultureInfo.InvariantCulture));
+        string text = numberText.Text(key, value);
         string next = DrawWrappedInput(
             text,
             InlineNumberInputMaxWidth,
             minWidth: 55f);
-        numberText[key] = next;
-        if (float.TryParse(
-                next, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed) &&
-            !float.IsNaN(parsed) && !float.IsInfinity(parsed) && parsed != value)
-            assign(parsed);
+        if (next != text && !numberText.Edit(key, next, assign))
+            status = "Invalid number for " + key + ". The last valid value is retained.";
     }
 
     private string DrawWrappedInput(
@@ -1281,16 +1282,6 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         return EditorTextLayout.InputValue(GUI.TextArea(rect, value, wrappedInputStyle), allowNewlines);
     }
 
-    private string NumberText(string key, string fallback)
-    {
-        if (!numberText.TryGetValue(key, out string value))
-        {
-            value = fallback;
-            numberText.Add(key, value);
-        }
-        return value;
-    }
-
     private void DrawChoice(
         string label,
         string current,
@@ -1310,8 +1301,8 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
     {
         int index = IndexOf(values, current);
         if (ActionButton("◀", 32))
-            assign(values[(index - 1 + values.Count) % values.Count]);
-        GUILayout.Label(values[index], GUILayout.MinWidth(80), GUILayout.MaxWidth(650), GUILayout.ExpandWidth(true));
+            assign(values[(Math.Max(index, 0) - 1 + values.Count) % values.Count]);
+        GUILayout.Label(index < 0 ? current ?? "(unset)" : values[index], GUILayout.MinWidth(80), GUILayout.MaxWidth(650), GUILayout.ExpandWidth(true));
         if (ActionButton("▶", 32))
             assign(values[(index + 1) % values.Count]);
     }
@@ -1321,7 +1312,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         for (int i = 0; i < values.Count; i++)
             if (values[i].Equals(current, StringComparison.OrdinalIgnoreCase))
                 return i;
-        return 0;
+        return -1;
     }
 
     private EnemyDefinition? CurrentEnemy =>
@@ -1428,22 +1419,22 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
     {
         string previouslySelected = document?.Path ?? "";
         documents.Clear();
-        IEnumerable<string> editorFiles =
-            EnemyPackLoader.FindPackJsonFiles(
-                    Plugin.PackDirectory, includeDisabled: true)
-                .Concat(Directory.GetFiles(
-                    Plugin.PackDirectory,
-                    "*.enemy-draft",
-                    SearchOption.AllDirectories));
+        IEnumerable<string> editorFiles = EnemyPackFiles.Find(Plugin.PackDirectory, includeDrafts: true,
+            onSkipped: message => Plugin.Log.LogWarning(message));
         foreach (string path in editorFiles
                      .Distinct(StringComparer.OrdinalIgnoreCase)
                      .OrderBy(value => value, StringComparer.OrdinalIgnoreCase))
         {
             try
             {
-                EnemyPackDefinition? pack = EnemyPackLoader.DeserializePack(path);
+                string text = File.ReadAllText(path);
+                EnemyPackDefinition? pack = EnemyPackLoader.DeserializePackText(text);
                 if (pack != null)
-                    documents.Add(new PackDocument { Path = path, Pack = pack });
+                {
+                    pack.PrepareForEditing();
+                    documents.Add(new PackDocument { Path = path, Pack = pack, DiskText = text,
+                        IsEnabled = !EnemyPackLoader.IsPackDisabled(path) });
+                }
             }
             catch (Exception exception)
             {
@@ -1470,6 +1461,12 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
 
     private void SelectDocument(PackDocument value)
     {
+        // A preceding "Save and continue" may have replaced the selected draft.
+        if (!documents.Contains(value))
+        {
+            RefreshDocuments();
+            return;
+        }
         document = value;
         selectedEnemy = 0;
         SelectionChanged();
@@ -1502,6 +1499,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
                 status = $"Enabled {Path.GetFileName(document.Path)}. " +
                          "Restart Silverpine to load it.";
             }
+            document.IsEnabled = enabled;
         }
         catch (Exception exception)
         {
@@ -1534,7 +1532,11 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         try
         {
             CancelOffsetDrag();
-            string? selectedId = CurrentEnemy?.id;
+            if (numberText.InvalidField is string invalid)
+            {
+                status = "Correct the invalid number in " + invalid + " before saving.";
+                return false;
+            }
             document.Pack.Validate(
                 string.IsNullOrWhiteSpace(document.Path) ? "new pack" : document.Path);
             foreach (EnemyDefinition enemy in document.Pack.enemies!)
@@ -1543,33 +1545,36 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
                 ValidateAssets(enemy);
             }
 
-            string originalPath = document.Path;
-            bool replacingDraft = document.IsDraft;
-            if (string.IsNullOrWhiteSpace(document.Path) || replacingDraft)
-            {
-                string folder = Path.Combine(
-                    Plugin.PackDirectory, SafeFileName(document.Pack.packId!));
-                if (replacingDraft)
-                    folder = Path.GetDirectoryName(document.Path)!;
-                Directory.CreateDirectory(folder);
-                document.Path = Path.Combine(folder, "enemies.json");
-            }
-
+            string? expected = document.DiskText;
+            string target = document.IsDraft
+                ? EnemyPackFiles.TargetFor(document.Path, out expected) : document.Path;
+            string? draftText = document.IsDraft ? document.DiskText : document.WrittenDraft;
+            string? draft = document.IsDraft ? document.Path :
+                draftText == null ? null : EnemyPackFiles.DraftFor(document.Path, document.DiskText!);
             string json = JsonConvert.SerializeObject(document.Pack, Formatting.Indented);
-            string temporary = document.Path + ".tmp";
-            File.WriteAllText(temporary, json);
-            File.Copy(temporary, document.Path, overwrite: true);
-            File.Delete(temporary);
-            if (replacingDraft &&
-                !string.IsNullOrWhiteSpace(originalPath) &&
-                File.Exists(originalPath))
-                File.Delete(originalPath);
-            string savedName = Path.GetFileName(document.Path);
+            var changes = document.Pack.enemies!.Where(e => !string.IsNullOrWhiteSpace(e.visuals?.model) &&
+                document.PendingViews.ContainsKey(e)).Select(e => document.PendingViews[e]);
+            DirectionalCacheFiles.Commit(changes, () => EnemyPackFiles.Write(target, json, expected));
+            document.PendingViews.Clear();
+            document.Path = target;
+            document.DiskText = json;
+            document.WrittenDraft = null;
+            document.IsEnabled = !EnemyPackLoader.IsPackDisabled(target);
+            savedDocumentJson = JsonConvert.SerializeObject(document.Pack);
+            numberText.Clear();
+            documents.RemoveAll(d => d != document && d.Path.Equals(target, StringComparison.OrdinalIgnoreCase));
+            if (!documents.Contains(document)) documents.Add(document);
+            if (draft != null && draftText != null)
+            {
+                try
+                {
+                    if (File.Exists(draft) && File.ReadAllText(draft) == draftText)
+                        File.Delete(draft);
+                }
+                catch (Exception error) { Plugin.Log.LogWarning("Pack saved; draft retained: " + error.Message); }
+            }
             string separationStatus = FinishModelSeparations();
-            RefreshDocuments();
-            int restoredIndex = document?.Pack.enemies?.FindIndex(e => e.id == selectedId) ?? -1;
-            if (restoredIndex >= 0) SelectEnemy(restoredIndex);
-            status = $"Saved {savedName}. Restart Silverpine to load changes." + separationStatus;
+            status = $"Saved {Path.GetFileName(target)}. Restart Silverpine to load changes." + separationStatus;
             return true;
         }
         catch (Exception exception)
@@ -1587,15 +1592,14 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
             return "";
         try
         {
-            string folder = GetPackFolder();
+            GetPackFolder();
             string draftPath = document.IsDraft
                 ? document.Path
-                : Path.Combine(folder, "enemies.enemy-draft");
-            File.WriteAllText(
-                draftPath,
-                JsonConvert.SerializeObject(document.Pack, Formatting.Indented));
-            if (string.IsNullOrWhiteSpace(document.Path))
-                document.Path = draftPath;
+                : EnemyPackFiles.DraftFor(document.Path, document.DiskText!);
+            string json = JsonConvert.SerializeObject(document.Pack, Formatting.Indented);
+            EnemyPackFiles.Write(draftPath, json, document.IsDraft ? document.DiskText : document.WrittenDraft);
+            if (document.IsDraft) document.DiskText = json;
+            else document.WrittenDraft = json;
             return $" Draft preserved as {Path.GetFileName(draftPath)}.";
         }
         catch (Exception exception)
@@ -1633,13 +1637,14 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
             EnemyVisualLoader.ValidateDistributableModelSource(
                 folder,
                 GetQualifiedEnemyId(enemy),
-                visuals);
+                visuals, document.PendingViews.TryGetValue(enemy, out var pending) ? pending : null);
 
         foreach (AbilityDefinition ability in enemy.abilities!)
         {
-            if (CustomEnemyAudio.IsOggPath(ability.sound))
+            string type = AbilityFactory.Normalize(ability.type);
+            if (type is "basicattack" or "projectile" && CustomEnemyAudio.IsOggPath(ability.sound))
                 ResolveAsset(folder, ability.sound!);
-            if (CustomEnemyProjectileSprites.IsPngPath(ability.projectileImage))
+            if (type == "projectile" && CustomEnemyProjectileSprites.IsPngPath(ability.projectileImage))
                 ResolveAsset(folder, ability.projectileImage!);
         }
 
@@ -1661,8 +1666,10 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
                     "Silverpine's file picker has not initialized.");
 
             pickerOpen = true;
+            EnemyDefinition? owner = CurrentEnemy;
             FilePickerUI.GetFileSelection(predicate, selected =>
             {
+                if (!open || !ReferenceEquals(owner, CurrentEnemy)) return;
                 pickerOpen = false;
                 if (selected == "Exit")
                 {
@@ -1716,6 +1723,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
                 path => path.EndsWith(".glb", StringComparison.OrdinalIgnoreCase),
                 selected =>
                 {
+                    if (!open || !ReferenceEquals(enemy, CurrentEnemy)) return;
                     pickerOpen = false;
                     if (selected == "Exit")
                     {
@@ -1728,6 +1736,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
                         string destination = EnemyVisualLoader.ImportAuthoringModel(
                             selected, qualifiedId);
                         visuals.model = Path.GetFileName(destination);
+                        document!.PendingViews.Remove(enemy);
                         visuals.artOriginalName = SharedArtLibrary.OriginalModelName(selected);
                         visuals.artAssetId = null;
                         visuals.cache = true;
@@ -1788,7 +1797,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
     {
         ClearPreview();
         EnemyDefinition? enemy = CurrentEnemy;
-        if (enemy?.visuals == null)
+        if (enemy?.visuals == null || string.IsNullOrEmpty(document?.Path))
             return;
 
         try
@@ -1817,6 +1826,11 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
             }
             else if (!string.IsNullOrWhiteSpace(visuals.model))
             {
+                if (document!.PendingViews.TryGetValue(enemy, out var pending))
+                {
+                    previewSprites = pending.Pngs.Select(bytes => LoadPreviewSprite("GLB preview", bytes)).ToArray();
+                    return;
+                }
                 string cache = EnemyVisualLoader.GetCacheDirectory(
                     folder, GetQualifiedEnemyId(enemy));
                 string[] names = { "down.png", "left.png", "up.png", "right.png" };
@@ -1846,7 +1860,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         PackDocument sourceDocument = document!;
         string sourceJson = JsonConvert.SerializeObject(enemy.visuals);
         VisualDefinition snapshot = JsonConvert.DeserializeObject<VisualDefinition>(sourceJson)!;
-        string folder = GetPackFolder();
+        string folder = "";
         string qualifiedId = GetQualifiedEnemyId(enemy);
         int generation = ++previewGeneration;
         void EnsureCurrent()
@@ -1862,11 +1876,13 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         Sprite[] rendered = Array.Empty<Sprite>();
         try
         {
+            folder = GetPackFolder();
             snapshot.Validate();
+            DirectionalCacheFiles.Change? pending = null;
             rendered = await EnemyVisualLoader.GenerateDistributionCacheAsync(
                     folder,
                     qualifiedId,
-                    snapshot, EnsureCurrent);
+                    snapshot, EnsureCurrent, change => pending = change);
             EnsureCurrent();
             string authoringPath = EnemyVisualLoader.PrepareModelSeparation(
                     folder,
@@ -1877,6 +1893,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
             enemy.visuals.model = Path.GetFileName(authoringPath);
             enemy.visuals.cache = true;
             enemy.visuals.artOriginalName ??= SharedArtLibrary.OriginalModelName(authoringPath);
+            sourceDocument.PendingViews[enemy] = pending!;
             ClearPreview(invalidateRender: false);
             previewSprites = rendered;
             foreach (Sprite sprite in rendered)
@@ -1886,8 +1903,7 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
             }
             rendered = Array.Empty<Sprite>(); // Preview now owns the results.
             status =
-                "Distribution cache ready. The GLB is stored separately under " +
-                "BepInEx/shared/ArtLibrary/models. Save Pack to finish removing any unused embedded GLB.";
+                "Preview ready. Save Pack to install the four views and finish GLB separation.";
             try { PublishEnemyArt(enemy, folder, sourceDocument.Pack.packId ?? ""); }
             catch (Exception error) { status += " Shared-library publish failed: " + error.Message; }
         }
@@ -1907,12 +1923,15 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         }
     }
 
-    private Sprite LoadPreviewSprite(string path, VisualDefinition visuals)
+    private Sprite LoadPreviewSprite(string path, VisualDefinition visuals) =>
+        LoadPreviewSprite(path, File.ReadAllBytes(path));
+
+    private Sprite LoadPreviewSprite(string path, byte[] bytes)
     {
         Texture2D texture = new(2, 2, TextureFormat.ARGB32, false);
         try
         {
-            if (!texture.LoadImage(File.ReadAllBytes(path), false))
+            if (!texture.LoadImage(bytes, false))
                 throw new InvalidDataException("Unity could not decode " + path);
             texture.filterMode = FilterMode.Point;
             Sprite sprite = Sprite.Create(
@@ -1943,9 +1962,6 @@ internal sealed partial class CustomEnemyEditorUI : ModToolBehaviour
         pendingAction = null;
         open = false;
         pickerOpen = false;
-        if (document != null &&
-            (string.IsNullOrWhiteSpace(document.Path) || document.IsDraft))
-            TrySaveDraft();
         ClearPreview();
         numberText.Clear();
         document = null;

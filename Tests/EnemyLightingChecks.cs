@@ -78,5 +78,56 @@ internal static class EnemyLightingChecks
             .Methods.Single(m => m.Name == "SetEnabled");
         check(pickup.Body.Instructions.Any(i => Equals(i.Operand, "Materials/sprite-diffuse")),
             "installed game restores normal sprite lighting using the same native diffuse resource");
+
+        foreach (var patch in plugin.MainModule.Types.Where(t => t.CustomAttributes.Any(a => a.AttributeType.Name == "HarmonyPatch")))
+        {
+            var args = patch.CustomAttributes.Single(a => a.AttributeType.Name == "HarmonyPatch").ConstructorArguments;
+            string typeName = ((TypeReference)args[0].Value).FullName;
+            var target = game.MainModule.Types.Single(t => t.FullName == typeName);
+            var methods = target.Methods.Where(m => m.Name == (string)args[1].Value);
+            if (args.Count == 3)
+            {
+                var signature = ((CustomAttributeArgument[])args[2].Value).Select(a => ((TypeReference)a.Value).FullName);
+                methods = methods.Where(m => m.Parameters.Select(p => p.ParameterType.FullName).SequenceEqual(signature));
+            }
+            var method = methods.Single();
+            bool Compatible(ParameterDefinition p)
+            {
+                string type = p.ParameterType.FullName.TrimEnd('&');
+                if (p.Name.StartsWith("___"))
+                    return target.Fields.Any(f => f.Name == p.Name.Substring(3) && f.FieldType.FullName == type);
+                if (p.Name == "__instance") return type == typeName && !method.IsStatic;
+                if (p.Name == "__result") return type == method.ReturnType.FullName;
+                if (p.Name == "__state") return true;
+                return method.Parameters.Any(a => a.Name == p.Name && a.ParameterType.FullName == type);
+            }
+            check(patch.Methods.Where(m => m.Name is "Prefix" or "Postfix" or "Finalizer")
+                .SelectMany(m => m.Parameters).All(Compatible), $"installed hook signature: {typeName}.{method.Name}");
+        }
+
+        MethodDefinition Method(string type, string name) => plugin.MainModule.Types.Single(t => t.Name == type)
+            .Methods.Single(m => m.Name == name);
+        bool Calls(MethodDefinition method, string name) => method.Body.Instructions.Any(i =>
+            i.Operand is MethodReference called && called.Name == name);
+        var water = Method("CustomEnemyWaterSpritePatch", "Prefix");
+        var dry = Method("CustomEnemyDrySpritePatch", "Prefix");
+        check(Calls(dry, "TryGetComponent") && !Calls(dry, "GetPixels32") && !Calls(dry, "Create") &&
+            dry.Parameters.Any(p => p.Name == "___submerged"),
+            "dry custom originals can bypass texture generation without altering native water caching");
+        check(Calls(water, "get_pivot") && Calls(water, "get_pixelsPerUnit") &&
+            Calls(water, "GetPixels32") && !Calls(water, "GetPixel"),
+            "water sprites retain pivot and scale using a bulk pixel pass");
+        check(!Calls(Method("CustomEnemyWorldSpawner", "Populate"), "OrderBy") &&
+            Calls(Method("CustomEnemyWorldSpawner", "Populate"), "TryDraw"),
+            "compiled tile generation draws without sorting all turfs");
+        check(!Calls(Method("CustomEnemyBossSpawner", "ContainsPosition"), "GetWorldTileTurfs") &&
+            !Calls(Method("CustomEnemyTimedSpawner", "ReconcileForTile"), "FindObjectsOfType"),
+            "boss music and timed waves avoid full turf and scene scans");
+        check(Calls(Method("CustomEnemyEditorUI", "SaveCurrent"), "Commit") &&
+            !Calls(Method("CustomEnemyEditorUI", "SaveCurrent"), "RefreshDocuments"),
+            "editor commits caches and JSON without reloading every pack");
+        check(Calls(Method("CustomEnemyItemResolver", "ApplyRequestedQuality"), "SetQuality") &&
+            Calls(Method("CustomEnemyLootDropper", "RandomizeQuality"), "SetQuality"),
+            "explicit and automatic loot tiers use native multi-component quality updates");
     }
 }
