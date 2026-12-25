@@ -1,4 +1,4 @@
-# Custom Enemy Loader 1.4.5
+# Custom Enemy Loader 1.4.6
 
 Created by **Saelac and ChatGPT**.
 
@@ -8,7 +8,13 @@ Created by **Saelac and ChatGPT**.
 - **[ModdingTools 1.13.1 or newer](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases) is required.** ModdingTools is distributed separately.
 - Custom Item Loader is optional, for selecting its registered items in enemy loot pools.
 
-## Changes since 1.4.4
+## Changes since 1.4.5
+
+- Fixed **Spawn Prefab** leaving custom enemies inactive. Debug placement now activates and registers each custom clone without changing the prefab template or other mods' prefabs.
+- Debug bosses keep their combat and music but cannot record or clear a configured boss's defeat or block its spawn. The separation persists across save/reload. Debug timed variants are independent of wave schedules.
+- Verified the placement callback both with and without Salt Extra Debug's placement hook. No updates to other mods are required.
+
+## Changes in 1.4.5
 
 - Random spawns draw without sorting the tile. Dungeon rules match concrete dungeon types. Boss and timed checks use the live enemy registry; timed waves can retry when every turf is occupied.
 - Defeats are recorded before the death fade. Loading an older world clears stale boss and wave history, and the old-save ability fallback restores custom attacks.

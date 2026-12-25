@@ -7,9 +7,11 @@
     <NoWarn>CS0649</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="DebugPlacementMono.cs" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <Reference Include="Mono.Cecil"><HintPath>..\..\..\BepInEx\core\Mono.Cecil.dll</HintPath></Reference>
     <Compile Include="..\EnemySpriteLighting.cs" Link="Production\EnemySpriteLighting.cs" />
+    <Compile Include="..\EnemyPlacement.cs" Link="Production\EnemyPlacement.cs" />
     <Compile Include="..\SpawnSelection.cs" Link="Production\SpawnSelection.cs" />
     <Compile Include="..\EnemyPackFiles.cs" Link="Production\EnemyPackFiles.cs" />
     <Compile Include="..\EditorNumberFields.cs" Link="Production\EditorNumberFields.cs" />

@@ -14,10 +14,22 @@ traversal rejection, transactional cache replacement/cancellation, multi-cache
 rollback after a failed JSON write, revision-aware drafts, stale edit rejection,
 numeric precision, invalid input, spawn selection, and overnight wave timing.
 The compiled checks also compare Harmony hook targets, parameter names and field
-types with the installed game. These checks do not run Harmony or launch Unity.
+types with the installed game. The placement tests use stand-in game objects
+and the real activation, boss defeat, and v1 serialization code. These checks
+do not run Harmony or launch Unity.
 All fixtures use a fresh GUID temporary directory.
 The host links the framework's pure file implementations for testing; the actual
 plugin references the installed ModdingTools assembly and does not embed them.
+
+Optional hook integration test: run `Tests/Run-DebugPlacement.ps1` after building
+the loader. It uses the existing Salt Extra Debug test Mono host (not the game
+process) and applies the compiled loader's hook to Silverpine's actual placement
+callback. If Salt Extra Debug is installed it also applies that mod's placement
+hook and checks the resulting instructions. Unity engine internal calls are
+unavailable in this host; it inspects the patched code, not a rendered scene.
+For an in-game check use a disposable save: place a normal and a boss prefab,
+save/reload, kill the debug boss, then visit the configured boss location.
+Confirm the real boss still appears and that killing it records a normal defeat.
 
 Lighting checks exercise the production material-assignment helper with narrow
 Unity stand-ins (including destroyed-object null behavior). Compiled-assembly

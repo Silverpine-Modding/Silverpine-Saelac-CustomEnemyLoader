@@ -32,7 +32,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string Guid = "renegadex.silverpine.customenemyloader";
     public const string Name = "Custom Enemy Loader";
-    public const string Version = "1.4.5";
+    public const string Version = "1.4.6";
 
     internal static ManualLogSource Log = null!;
     internal static string PackDirectory = "";
@@ -55,7 +55,9 @@ public sealed class Plugin : BaseUnityPlugin
             (_, session) => CustomEnemyEditorUI.Open(session),
             order: 300);
         Logger.LogInfo("Registered Custom Enemy Editor with the Modding Tools main menu.");
-        new Harmony(Guid).PatchAll();
+        var harmony = new Harmony(Guid);
+        harmony.PatchAll();
+        DebugPrefabSpawnPatch.Install(harmony);
         SerializationManager.OnFinishedLoadingSave +=
             CustomEnemyBossSpawner.EnsureCurrentTile;
         SerializationManager.OnFinishedLoadingSave +=
@@ -80,11 +82,9 @@ public sealed class CustomEnemyIdentity : MonoBehaviour
     [NonSerialized] internal bool warnedMissingSprite;
 }
 
-public sealed class CustomEnemyBossIdentity : MonoBehaviour,
+public sealed partial class CustomEnemyBossIdentity : MonoBehaviour,
     ISerializableMonoBehavior, IDeathHandler
 {
-    public string bossKey = "";
-    public bool respawnAfterDeath;
     public string encounterMusicClipId = "";
     public int encounterMusicPriority = 500;
     public float encounterMusicVolume = 0.8f;
@@ -181,8 +181,7 @@ public sealed class CustomEnemyBossIdentity : MonoBehaviour,
         if (dead)
             return;
         dead = true;
-        if (!respawnAfterDeath && !string.IsNullOrWhiteSpace(bossKey))
-            CustomEnemyBossState.MarkKilled(bossKey);
+        RecordDefeat();
         StopEncounterMusic();
 
         if (string.IsNullOrWhiteSpace(deathSongClipId))
@@ -223,23 +222,6 @@ public sealed class CustomEnemyBossIdentity : MonoBehaviour,
     public void OnDeath()
     {
         BeginDeathAudio();
-    }
-
-    public void Serialize(BinaryWriter writer)
-    {
-        writer.Write(1);
-        writer.Write(bossKey ?? "");
-        writer.Write(respawnAfterDeath);
-    }
-
-    public void Deserialize(BinaryReader reader)
-    {
-        int version = reader.ReadInt32();
-        if (version >= 1)
-        {
-            bossKey = reader.ReadString();
-            respawnAfterDeath = reader.ReadBoolean();
-        }
     }
 }
 
@@ -1523,11 +1505,7 @@ internal static class EnemyPackLoader
             spawnTemplate,
             new Vector3(position.x, position.y, spawnTemplate.transform.position.z),
             spawnTemplate.transform.rotation);
-        instance.hideFlags = HideFlags.None;
-        instance.SetActive(true);
-        if (instance.TryGetComponent<TurfRegistrar>(out var registrar))
-            registrar.Register();
-        return instance;
+        return EnemyPlacement.Activate(instance);
     }
 
     internal static string Sanitize(string value) =>
@@ -2703,7 +2681,7 @@ internal static class CustomEnemyBossSpawner
                     foreach (Enemy enemy in Enemy.allEnemies)
                         if (enemy != null && enemy.gameObject.activeInHierarchy &&
                             enemy.TryGetComponent<CustomEnemyBossIdentity>(out var found) &&
-                            !string.IsNullOrWhiteSpace(found.bossKey))
+                            found.HasWorldSpawn)
                             activeBosses[found.bossKey] = found;
                 }
                 if (activeBosses.TryGetValue(bossKey, out CustomEnemyBossIdentity existing))
@@ -2872,7 +2850,8 @@ internal static class CustomEnemyTimedSpawner
         foreach (Enemy enemy in Enemy.allEnemies)
         {
             if (enemy == null || !enemy.gameObject.activeInHierarchy ||
-                !enemy.TryGetComponent<CustomEnemyTimedIdentity>(out var identity)) continue;
+                !enemy.TryGetComponent<CustomEnemyTimedIdentity>(out var identity) ||
+                string.IsNullOrEmpty(identity.ruleKey)) continue;
             if (activeCycles.TryGetValue(identity.ruleKey, out int activeCycle) &&
                 identity.cycleDay == activeCycle)
             {

@@ -1,6 +1,6 @@
 # Silverpine Custom Enemy Loader
 
-`CustomEnemyLoader` 1.4.5 adds JSON-defined enemies to Silverpine through BepInEx.
+`CustomEnemyLoader` 1.4.6 adds JSON-defined enemies to Silverpine through BepInEx.
 Enemy packs can reuse a base-game enemy's movement, collision, loot, shadow,
 and other components while replacing its name, health, behavior, combat
 abilities, visuals, sounds, and world-generation locations.
@@ -19,6 +19,19 @@ The editor's Artwork/World previews remain image previews, not lighting simulati
 Native enemies, projectile effects, and the shared artwork files are unchanged.
 If the game's diffuse material is unavailable, a warning is logged and the
 cloned material is retained so the enemy can still load.
+
+## Debug menu: Spawn Prefab (1.4.6)
+
+Choose `prefab_enemy_custom_<pack>_<enemy>` to place an ordinary custom enemy.
+Entries ending in `_boss_<id>` keep the boss's combat and audio settings but
+are independent copies. Killing a debug copy never records a defeat for the
+configured boss. A living copy does not block that boss's normal spawn, and
+placing a copy cannot revive an already defeated boss. This separation survives
+saving and reloading. Debug copies of `_timed_<id>` variants are independent
+of the scheduled wave and its despawn timer.
+
+The debug menu's placement rules still apply. No changes to Salt Extra Debug,
+ModdingTools, or pack JSON are required.
 
 ## Changes in 1.4.5
 
